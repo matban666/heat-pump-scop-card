@@ -33,6 +33,7 @@ class HeatPumpSCOPCard extends HTMLElement {
   }
 
   async fetchData() {
+    const requestId = (this._requestId = (this._requestId || 0) + 1);
     this._loading = true;
     this._error = null;
     this.render();
@@ -109,10 +110,12 @@ class HeatPumpSCOPCard extends HTMLElement {
         });
       });
 
+      if (requestId !== this._requestId) return; // superseded by a newer fetch
       this._data = data;
       this._loading = false;
       this.render();
     } catch (error) {
+      if (requestId !== this._requestId) return;
       console.error('heat-pump-scop-card: failed to fetch statistics:', error);
       this._loading = false;
       this._error = error.message || String(error);
@@ -213,9 +216,6 @@ class HeatPumpSCOPCard extends HTMLElement {
               <option value="both" ${this.config.scop_type === 'both' ? 'selected' : ''}>Both</option>
             </select>
           </div>
-          <button class="refresh-button" style="padding: 8px 16px; background: var(--primary-color); color: var(--text-primary-color); border: none; border-radius: 4px; cursor: pointer; font-weight: 500;">
-            Refresh
-          </button>
         </div>
       </div>
     `;
@@ -234,6 +234,8 @@ class HeatPumpSCOPCard extends HTMLElement {
           label.innerHTML = `Days of History: <strong>${value}</strong>`;
         }
       });
+      // Refetch on release, not on every input step: fetching re-renders the controls
+      slider.addEventListener('change', () => this.fetchData());
     });
 
     const scopTypeSelect = this.shadowRoot.querySelector('.scop-type-select');
@@ -243,20 +245,15 @@ class HeatPumpSCOPCard extends HTMLElement {
         this.fetchData();
       });
     }
-
-    const refreshButton = this.shadowRoot.querySelector('.refresh-button');
-    if (refreshButton) {
-      refreshButton.addEventListener('click', () => {
-        this.fetchData();
-      });
-    }
   }
 
   renderChart(data) {
     const title = this.config.title;
     const width = this.config.width;
     const height = this.config.height;
-    const padding = { top: 40, right: 40, bottom: 60, left: 60 };
+    // Top padding only needs room for the top tick label, plus a legend row in 'both' mode
+    const hasLegend = this.config.scop_type === 'both';
+    const padding = { top: hasLegend ? 30 : 12, right: 40, bottom: 60, left: 60 };
 
     const chartWidth = width - padding.left - padding.right;
     const chartHeight = height - padding.top - padding.bottom;
@@ -579,16 +576,23 @@ class HeatPumpSCOPCard extends HTMLElement {
         </div>
     ` : '';
 
+    // Legend sits in its own row above the plot area, right-aligned to it, so it never covers data or grid
     let legend = '';
-    if (this.config.scop_type === 'both') {
+    if (hasLegend) {
+      const fs = baseSvgFontSize;
+      const cy = padding.top / 2;
+      const item = (label, marker, dashed, x) => `
+          ${marker(x, cy)}
+          <line x1="${x + 16}" y1="${cy}" x2="${x + 36}" y2="${cy}" stroke="var(--secondary-text-color)" stroke-width="2"${dashed ? ' stroke-dasharray="5 3"' : ''}></line>
+          <text x="${x + 42}" y="${cy}" dominant-baseline="central" font-size="${fs}" class="tick-label">${label}</text>`;
+      const itemWidth = (label) => 42 + label.length * fs * 0.65;
+      const right = width - padding.right;
+      const dhwX = right - itemWidth('DHW');
+      const chX = dhwX - 16 - itemWidth('CH');
       legend = `
-        <g class="legend" transform="translate(${width - padding.right - 100}, ${padding.top})">
-          <circle cx="5" cy="5" r="5" fill="none" stroke="var(--primary-text-color)"></circle>
-          <line x1="15" y1="5" x2="39" y2="5" stroke="var(--primary-text-color)" stroke-width="2"></line>
-          <text x="45" y="10" font-size="${baseSvgFontSize}" class="tick-label">CH</text>
-          <rect x="0" y="20" width="10" height="10" fill="none" stroke="var(--primary-text-color)"></rect>
-          <line x1="15" y1="25" x2="39" y2="25" stroke="var(--primary-text-color)" stroke-width="2" stroke-dasharray="6 4"></line>
-          <text x="45" y="30" font-size="${baseSvgFontSize}" class="tick-label">DHW</text>
+        <g class="legend">
+          ${item('CH', (x, y) => `<circle cx="${x + 5}" cy="${y}" r="4" fill="none" stroke="var(--secondary-text-color)" stroke-width="1.5"></circle>`, false, chX)}
+          ${item('DHW', (x, y) => `<rect x="${x + 1}" y="${y - 4}" width="8" height="8" fill="none" stroke="var(--secondary-text-color)" stroke-width="1.5"></rect>`, true, dhwX)}
         </g>
       `;
     }
@@ -609,7 +613,7 @@ class HeatPumpSCOPCard extends HTMLElement {
           text-align: center;
           font-size: 0.85em; /* Relative to ha-card font-size */
           color: var(--secondary-text-color);
-          margin-bottom: 12px;
+          margin-bottom: 4px;
         }
         .chart-container { position: relative; width: 100%; }
         svg { display: block; width: 100%; height: auto; max-width: 100%; }
