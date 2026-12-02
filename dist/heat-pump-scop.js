@@ -19,7 +19,7 @@ class HeatPumpSCOPCard extends HTMLElement {
       cop_threshold_upper: config.cop_threshold_upper ?? 6.0,
       energy_in_threshold: config.energy_in_threshold ?? 0.1,
       trend_weighting: config.trend_weighting || 'none',
-      trend_confidence: config.trend_confidence ?? 90,
+      trend_smoothing: Math.max(0.1, Math.min(1, config.trend_smoothing ?? 0.4)),
       color_periods: config.color_periods || null,
     };
   }
@@ -202,24 +202,6 @@ class HeatPumpSCOPCard extends HTMLElement {
               <span>2 years</span>
             </div>
           </div>
-          <div style="flex: 1; min-width: 200px;">
-            <label style="display: block; font-size: 12px; color: var(--secondary-text-color); margin-bottom: 4px;" title="Days whose residual from the trend falls outside this central band are excluded from the trend fit (still counted in SCOP)">
-              Trend Confidence: <strong>${this.config.trend_confidence}%</strong>
-            </label>
-            <input
-              type="range"
-              min="50"
-              max="100"
-              value="${this.config.trend_confidence}"
-              class="control-slider"
-              data-field="trend_confidence"
-              style="width: 100%;"
-            />
-            <div style="display: flex; justify-content: space-between; font-size: 10px; color: var(--secondary-text-color); margin-top: 2px;">
-              <span>50%</span>
-              <span>100% (all)</span>
-            </div>
-          </div>
           <div style="min-width: 150px;">
             <label style="display: block; font-size: 12px; color: var(--secondary-text-color); margin-bottom: 4px;">
               SCOP Type
@@ -250,14 +232,8 @@ class HeatPumpSCOPCard extends HTMLElement {
         const label = e.target.previousElementSibling;
         if (field === 'days') {
           label.innerHTML = `Days of History: <strong>${value}</strong>`;
-        } else if (field === 'trend_confidence') {
-          label.innerHTML = `Trend Confidence: <strong>${value}%</strong>`;
         }
       });
-      // Re-fit on release only: re-rendering mid-drag would replace the slider under the pointer
-      if (slider.dataset.field === 'trend_confidence') {
-        slider.addEventListener('change', () => this.render());
-      }
     });
 
     const scopTypeSelect = this.shadowRoot.querySelector('.scop-type-select');
@@ -372,77 +348,31 @@ class HeatPumpSCOPCard extends HTMLElement {
     };
     // --- End of New Color Logic ---
 
-    const solveLinearSystem = (A_in, B_in) => {
-        const n = A_in.length;
-        const A = A_in.map(row => [...row]);
-        const B = [...B_in];
-
-        for (let i = 0; i < n; i++) {
-            A[i].push(B[i]);
-        }
-
-        for (let i = 0; i < n; i++) {
-            let maxEl = Math.abs(A[i][i]);
-            let maxRow = i;
-            for (let k = i + 1; k < n; k++) {
-                if (Math.abs(A[k][i]) > maxEl) {
-                    maxEl = Math.abs(A[k][i]);
-                    maxRow = k;
-                }
-            }
-
-            [A[i], A[maxRow]] = [A[maxRow], A[i]];
-
-            if (Math.abs(A[i][i]) < 1e-10) {
-                return null;
-            }
-
-            const pivot = A[i][i];
-            for (let j = i; j < n + 1; j++) {
-                A[i][j] /= pivot;
-            }
-
-            for (let k = 0; k < n; k++) {
-                if (k !== i) {
-                    const factor = A[k][i];
-                    for (let j = i; j < n + 1; j++) {
-                        A[k][j] -= factor * A[i][j];
-                    }
-                }
-            }
-        }
-
-        const solution = Array(n).fill(0);
-        for (let i = 0; i < n; i++) {
-            solution[i] = A[i][n];
-        }
-        return solution;
-    };
-
-    const polynomialRegression = (data, degree = 2) => {
-        const n = data.length;
-        if (n < degree + 1) return null;
-
-        const A = Array(degree + 1).fill(0).map(() => Array(degree + 1).fill(0));
-        const B = Array(degree + 1).fill(0);
-
-        for (const { x, y, w = 1 } of data) {
-            for (let i = 0; i <= degree; i++) {
-                B[i] += w * y * Math.pow(x, i);
-                for (let j = 0; j <= degree; j++) {
-                    A[i][j] += w * Math.pow(x, i + j);
-                }
-            }
-        }
-
-        const coeffs = solveLinearSystem(A, B);
-        if (!coeffs) return null;
-
-        return (x) => coeffs.reduce((sum, coeff, i) => sum + coeff * Math.pow(x, i), 0);
+    // LOESS: local linear least squares with tricube weights over the nearest `span` fraction of points.
+    // Follows the data's real shape (rising with temperature, then falling where low load causes cycling)
+    // instead of forcing one global curve through both regimes.
+    const loess = (pts, span) => {
+        const n = pts.length;
+        const k = Math.min(n, Math.max(3, Math.ceil(span * n)));
+        return (x0) => {
+            const dists = pts.map(p => Math.abs(p.x - x0));
+            const h = [...dists].sort((a, b) => a - b)[k - 1] * 1.0001 || 1e-9;
+            let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+            pts.forEach((p, i) => {
+                const u = dists[i] / h;
+                if (u >= 1) return;
+                const w = Math.pow(1 - u * u * u, 3) * (p.w ?? 1);
+                const dx = p.x - x0;
+                sw += w; sx += w * dx; sy += w * p.y; sxx += w * dx * dx; sxy += w * dx * p.y;
+            });
+            if (sw <= 0) return NaN;
+            const det = sw * sxx - sx * sx;
+            // Local intercept at x0; fall back to the local weighted mean if all neighbours share one x
+            return Math.abs(det) > 1e-12 ? (sy * sxx - sx * sxy) / det : sy / sw;
+        };
     };
 
     data.forEach(point => {
-        point.trendOutlier = false;
         const appearance = getAppearanceForPoint(point.date);
         point.color = appearance.color;
         point.periodName = appearance.name;
@@ -468,23 +398,8 @@ class HeatPumpSCOPCard extends HTMLElement {
         const trendLineColor = lastPoint.color;
         
         const weightByEnergy = this.config.trend_weighting === 'energy';
-        const toRegression = (pts) => pts.map(p => ({ x: p.outside_temp, y: p.scop, w: weightByEnergy ? p.energy_in : 1 }));
-        let trend = polynomialRegression(toRegression(periodPoints), 2);
-
-        // Outlier rejection (same percentile-of-residuals method as the heat loss card):
-        // keep the central trend_confidence% of residuals from the first fit, then refit on those.
-        // Excluded days still count towards the period SCOP.
-        const confidence = Math.max(50, Math.min(100, this.config.trend_confidence));
-        if (trend && confidence < 100) {
-            const residuals = periodPoints.map(p => p.scop - trend(p.outside_temp));
-            const sorted = [...residuals].sort((a, b) => a - b);
-            const lo = sorted[Math.floor(sorted.length * (100 - confidence) / 200)];
-            const hi = sorted[Math.ceil(sorted.length * (100 + confidence) / 200) - 1];
-            periodPoints.forEach((p, i) => { p.trendOutlier = residuals[i] < lo || residuals[i] > hi; });
-            const inliers = periodPoints.filter(p => !p.trendOutlier);
-            const refit = polynomialRegression(toRegression(inliers), 2);
-            if (refit) trend = refit;
-        }
+        const regressionData = periodPoints.map(p => ({ x: p.outside_temp, y: p.scop, w: weightByEnergy ? p.energy_in : 1 }));
+        const trend = loess(regressionData, this.config.trend_smoothing);
 
         return { name: periodName, trend, color: trendLineColor };
     }).filter(t => t);
@@ -536,11 +451,8 @@ class HeatPumpSCOPCard extends HTMLElement {
       });
       const isLatest = i === data.length - 1;
 
-      const hollow = point.trendOutlier && this.config.scop_type !== 'combined' && this.config.scop_type !== 'both';
       const attributes = `
-        fill="${hollow ? 'none' : color}"
-        ${hollow ? `stroke="${color}" stroke-width="${baseStrokeWidth}" pointer-events="all"` : ''}
-        data-outlier="${hollow ? '1' : ''}"
+        fill="${color}"
         data-index="${i}"
         data-date="${dateFormatted}"
         data-outside-temp="${point.outside_temp.toFixed(1)}"
@@ -582,11 +494,11 @@ class HeatPumpSCOPCard extends HTMLElement {
         const maxX = Math.max(...xValues);
 
         const linePoints = [];
-        const segments = 20;
+        const segments = 60;
         for (let i = 0; i <= segments; i++) {
             const x = minX + (maxX - minX) * (i / segments);
             const y = trend(x);
-            linePoints.push([scaleX(x), scaleY(y)]);
+            if (Number.isFinite(y)) linePoints.push([scaleX(x), scaleY(y)]);
         }
 
         const pathData = linePoints.map((p, i) => (i === 0 ? 'M' : 'L') + p.join(' ')).join(' ');
@@ -615,14 +527,12 @@ class HeatPumpSCOPCard extends HTMLElement {
         return {
             name: periodName,
             count: periodPoints.length,
-            excluded: periodPoints.filter(p => p.trendOutlier).length,
             avgScop: periodAvgScop,
             color: periodColor,
             setpoint: periodSetpoint,
         };
     }).filter(p => p);
 
-    const showTrend = this.config.scop_type !== 'combined' && this.config.scop_type !== 'both';
     const periodStatsHtml = periodStats.length > 0 ? `
         <div class="period-stats-container">
             ${periodStats.map(stat => `
@@ -636,11 +546,6 @@ class HeatPumpSCOPCard extends HTMLElement {
                             <div class="info-label">Data Points</div>
                             <div class="info-value">${stat.count}</div>
                         </div>
-                        ${showTrend ? `
-                        <div class="info-item">
-                            <div class="info-label" title="Days excluded from the trend line (still included in SCOP)">Trend excl.</div>
-                            <div class="info-value">${stat.excluded}</div>
-                        </div>` : ''}
                         <div class="info-item">
                             <div class="info-label" title="Total heat out / total electricity in">SCOP</div>
                             <div class="info-value">${stat.avgScop.toFixed(2)}</div>
@@ -818,7 +723,6 @@ class HeatPumpSCOPCard extends HTMLElement {
         const energyOut = e.target.getAttribute('data-energy-out');
         const type = e.target.getAttribute('data-type');
         const periodName = e.target.getAttribute('data-period-name');
-        const outlier = e.target.getAttribute('data-outlier') === '1';
 
         let typeLabel = '';
         if (this.config.scop_type === 'both') {
@@ -837,7 +741,6 @@ class HeatPumpSCOPCard extends HTMLElement {
           Energy In: ${energyIn} kWh<br>
           Energy Out: ${energyOut} kWh<br>
           Outside Temp: ${outsideTemp}°C<br>
-          ${outlier ? '<em>Excluded from trend (in SCOP)</em><br>' : ''}
         `;
         tooltip.classList.add('visible');
       });
@@ -911,7 +814,7 @@ class HeatPumpSCOPCardEditor extends HTMLElement {
       cop_threshold_upper: 6.0,
       energy_in_threshold: 0.1,
       trend_weighting: 'none',
-      trend_confidence: 90,
+      trend_smoothing: 0.4,
       ...config
     };
     this.render();
@@ -1106,16 +1009,17 @@ class HeatPumpSCOPCardEditor extends HTMLElement {
         </div>
 
         <div class="config-row">
-          <div class="config-label">Trend Confidence</div>
+          <div class="config-label">Trend Smoothing</div>
           <div class="config-input">
             <ha-textfield
               type="number"
-              value="${config.trend_confidence}"
-              configValue="trend_confidence"
-              min="50"
-              max="100"
+              value="${config.trend_smoothing}"
+              configValue="trend_smoothing"
+              min="0.1"
+              max="1"
+              step="0.05"
             ></ha-textfield>
-            <div class="helper-text">Fit the trend to the central N% of days by residual; outliers are drawn hollow and still count towards SCOP (50-100, 100 = no exclusion)</div>
+            <div class="helper-text">Fraction of days used for each local fit of the trend line (0.1-1). Higher is smoother.</div>
           </div>
         </div>
       </div>
@@ -1154,7 +1058,7 @@ class HeatPumpSCOPCardEditor extends HTMLElement {
     }
 
     // Convert numeric fields
-    if (['days', 'setpoint', 'width', 'height', 'cop_threshold_lower', 'cop_threshold_upper', 'energy_in_threshold', 'trend_confidence'].includes(configValue)) {
+    if (['days', 'setpoint', 'width', 'height', 'cop_threshold_lower', 'cop_threshold_upper', 'energy_in_threshold', 'trend_smoothing'].includes(configValue)) {
       value = parseFloat(value);
     }
 

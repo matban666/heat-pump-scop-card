@@ -62,7 +62,7 @@ color_periods:
 | `cop_threshold_upper` | `6` | Drop days with SCOP above this |
 | `energy_in_threshold` | `0.1` | Drop days with energy in (kWh) at or below this |
 | `trend_weighting` | `none` | `none`: each day counts equally in the trend fit. `energy`: weight each day by its energy in, so high-use days shape the curve more |
-| `trend_confidence` | `90` | Fit the trend to the central N% of days by residual (50–100; `100` = no exclusion). Excluded days are drawn hollow and still count towards SCOP. Also adjustable live with the card's slider |
+| `trend_smoothing` | `0.4` | LOESS span: fraction of the period's days used for each local fit (0.1–1). Higher is smoother |
 | `width` / `height` | `700` / `400` | Chart size in pixels |
 | `color_periods` | none | Periods with their own colour gradient and trend line. Each has `name`, `endDate` (`YYYY-MM-DD` or `now`), optional `setpoint`, `startColor`, `endColor` |
 | `entry_id` | auto | Heat Pump Monitor config entry to read, if you have more than one |
@@ -73,4 +73,4 @@ Days are also dropped when the inside temperature isn't above the outside temper
 
 - **Daily SCOP** (from the integration): total heat out ÷ total electricity in for the day.
 - **Period SCOP** (stats panel): total heat out ÷ total electricity in across all plotted days in the period, i.e. a true seasonal SCOP, not a mean of daily values.
-- **Trend line**: least-squares quadratic fit of daily SCOP against mean outside temperature, per period, optionally weighted by energy in (`trend_weighting`). Outliers are rejected by fitting once, keeping the central `trend_confidence`% of residuals and refitting; this only affects the line, not the SCOP figure.
+- **Trend line**: LOESS (local linear, tricube-weighted) fit of daily SCOP against mean outside temperature, per period, optionally weighted by energy in (`trend_weighting`). No days are excluded, so the line includes cycling and defrost losses: SCOP typically rises with outside temperature, then falls on mild days when low load makes the heat pump cycle. A global quadratic can't follow both, and pulls the cold end far below the data.
