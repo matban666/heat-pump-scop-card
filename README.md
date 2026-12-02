@@ -1,20 +1,37 @@
 # Heat Pump SCOP Card
 
-A Home Assistant Lovelace card that plots daily heat pump SCOP against mean outside temperature, with a quadratic trend line per period. Use it to compare performance across seasons, setpoints or hardware changes.
+A Home Assistant Lovelace card that plots each day's heat pump efficiency (SCOP) against the mean outside temperature, with a smoothed trend line for each period. Use it to compare performance across seasons, setpoints or hardware changes.
 
-Data comes from Home Assistant's long-term statistics, so it needs no InfluxDB and keeps its full history after the recorder purges raw states.
+Every day counts, including short heating runs, cycling and defrosts, so the trend line and the period SCOP show what the heat pump really achieved rather than a best case.
 
 ![Heat Pump SCOP Card](https://raw.githubusercontent.com/matban666/heat-pump-scop-card/main/screenshots/heat-pump-scop-card.png)
 
-## Requirements
+## What it needs
 
-The **Heat Pump Monitor** integration (`heat_pump_monitor`) must be installed and configured. Each night it calculates the daily values this card reads:
+The card reads one value per day from Home Assistant's long-term statistics:
 
-- mean inside and outside temperature
-- CH and DHW energy in/out
-- CH and DHW SCOP
+| Daily value | Unit | Statistic ID |
+|---|---|---|
+| Mean inside temperature | °C | `heat_pump_monitor:daily_mean_inside_temp_<entry_id>` |
+| Mean outside temperature | °C | `heat_pump_monitor:daily_mean_outside_temp_<entry_id>` |
+| Space heating (CH) electricity in | kWh | `heat_pump_monitor:daily_ch_energy_in_<entry_id>` |
+| Space heating (CH) heat out | kWh | `heat_pump_monitor:daily_ch_energy_out_<entry_id>` |
+| Hot water (DHW) electricity in | kWh | `heat_pump_monitor:daily_dhw_energy_in_<entry_id>` |
+| Hot water (DHW) heat out | kWh | `heat_pump_monitor:daily_dhw_energy_out_<entry_id>` |
 
-The card finds the integration's config entry automatically.
+SCOP is worked out from the energy totals (heat out ÷ electricity in). Long-term statistics are never purged by the recorder, so the card can show years of history.
+
+### Heat Pump Monitor
+
+These daily values come from the **[Heat Pump Monitor](https://github.com/matban666/heat-pump-monitor)** integration, which needs to be installed first. You give it:
+
+- inside and outside temperature sensors
+- instantaneous electrical input power and heat output power sensors (W or kW)
+- a sensor showing whether the heat pump is heating the house (CH) or the hot water (DHW), so it can split the energy between them
+
+Each night it works out the previous day's averages and totals and stores them as the statistics above. The card finds the integration automatically.
+
+Heat Pump Monitor can also backfill past days when you set it up. By default it uses the recorder's history, which only goes back as far as your recorder keeps (10 days unless you've changed it). If you also log your sensors to InfluxDB, it can backfill from there instead, so the card has a full history from the start.
 
 ## Installation
 
@@ -75,6 +92,6 @@ The card's **From** / **To** date pickers change the plotted window on the fly; 
 
 ## How the numbers are calculated
 
-- **Daily SCOP** (from the integration): total heat out ÷ total electricity in for the day.
+- **Daily SCOP**: the day's heat out ÷ electricity in (CH and DHW added together in the Combined view).
 - **Period SCOP** (stats panel): total heat out ÷ total electricity in across all plotted days in the period, i.e. a true seasonal SCOP, not a mean of daily values.
 - **Trend line**: LOESS (local linear, tricube-weighted) fit of daily SCOP against mean outside temperature, per period (and per CH/DHW series in the Both view, DHW dashed), in every view, optionally weighted by energy in (`trend_weighting`). No days are excluded, so the line includes cycling and defrost losses: SCOP typically rises with outside temperature, then falls on mild days when low load makes the heat pump cycle. A global quadratic can't follow both, and pulls the cold end far below the data.
