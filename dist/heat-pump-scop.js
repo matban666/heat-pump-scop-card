@@ -309,6 +309,8 @@ class HeatPumpSCOPCard extends HTMLElement {
     const baseSvgFontSize = 12;
     const axisLabelFontSize = 13;
     const baseCircleRadius = 4;
+    // Daily points shrink on narrow plots so phone-width charts aren't a solid mass: 4px wide, 2px on a phone
+    const pointRadius = Math.max(2, Math.min(baseCircleRadius, chartWidth / 130));
     const baseStrokeWidth = 1.5;
     const gridLineStrokeWidth = 0.75;
 
@@ -508,9 +510,9 @@ class HeatPumpSCOPCard extends HTMLElement {
       `;
 
       if (this.config.scop_type === 'both' && point.type === 'dhw') {
-        const size = baseCircleRadius * 2;
-        const x = cx - baseCircleRadius;
-        const y = cy - baseCircleRadius;
+        const size = pointRadius * 2;
+        const x = cx - pointRadius;
+        const y = cy - pointRadius;
         return `
           <rect x="${x}" y="${y}" width="${size}" height="${size}"
                 class="data-point"
@@ -520,7 +522,7 @@ class HeatPumpSCOPCard extends HTMLElement {
       } else {
         const pointClass = `data-point ${isLatest && this.config.scop_type !== 'both' ? 'latest-point' : ''}`;
         return `
-          <circle cx="${cx}" cy="${cy}" r="${baseCircleRadius}"
+          <circle cx="${cx}" cy="${cy}" r="${pointRadius}"
                   class="${pointClass}"
                   ${attributes}>
           </circle>
@@ -654,7 +656,7 @@ class HeatPumpSCOPCard extends HTMLElement {
         .chart-container { position: relative; width: 100%; }
         svg { display: block; max-width: 100%; }
         .data-point {
-          --data-point-r: ${baseCircleRadius}px;
+          --data-point-r: ${pointRadius}px;
           --data-point-stroke-width: ${baseStrokeWidth}px;
           transition: transform 0.2s ease-in-out;
         }
