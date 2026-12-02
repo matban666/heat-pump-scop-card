@@ -4,6 +4,8 @@ A Home Assistant Lovelace card that plots daily heat pump SCOP against mean outs
 
 Data comes from Home Assistant's long-term statistics, so it needs no InfluxDB and keeps its full history after the recorder purges raw states.
 
+![Heat Pump SCOP Card](https://raw.githubusercontent.com/matban666/heat-pump-scop-card/main/screenshots/heat-pump-scop-card.png)
+
 ## Requirements
 
 The **Heat Pump Monitor** integration (`heat_pump_monitor`) must be installed and configured. Each night it calculates the daily values this card reads:
