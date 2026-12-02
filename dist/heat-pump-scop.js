@@ -19,6 +19,7 @@ class HeatPumpSCOPCard extends HTMLElement {
       cop_threshold_upper: config.cop_threshold_upper ?? 6.0,
       energy_in_threshold: config.energy_in_threshold ?? 0.1,
       trend_weighting: config.trend_weighting || 'none',
+      trend_confidence: config.trend_confidence ?? 90,
       color_periods: config.color_periods || null,
     };
   }
@@ -201,6 +202,24 @@ class HeatPumpSCOPCard extends HTMLElement {
               <span>2 years</span>
             </div>
           </div>
+          <div style="flex: 1; min-width: 200px;">
+            <label style="display: block; font-size: 12px; color: var(--secondary-text-color); margin-bottom: 4px;" title="Days whose residual from the trend falls outside this central band are excluded from the trend fit (still counted in SCOP)">
+              Trend Confidence: <strong>${this.config.trend_confidence}%</strong>
+            </label>
+            <input
+              type="range"
+              min="50"
+              max="100"
+              value="${this.config.trend_confidence}"
+              class="control-slider"
+              data-field="trend_confidence"
+              style="width: 100%;"
+            />
+            <div style="display: flex; justify-content: space-between; font-size: 10px; color: var(--secondary-text-color); margin-top: 2px;">
+              <span>50%</span>
+              <span>100% (all)</span>
+            </div>
+          </div>
           <div style="min-width: 150px;">
             <label style="display: block; font-size: 12px; color: var(--secondary-text-color); margin-bottom: 4px;">
               SCOP Type
@@ -231,8 +250,14 @@ class HeatPumpSCOPCard extends HTMLElement {
         const label = e.target.previousElementSibling;
         if (field === 'days') {
           label.innerHTML = `Days of History: <strong>${value}</strong>`;
+        } else if (field === 'trend_confidence') {
+          label.innerHTML = `Trend Confidence: <strong>${value}%</strong>`;
         }
       });
+      // Re-fit on release only: re-rendering mid-drag would replace the slider under the pointer
+      if (slider.dataset.field === 'trend_confidence') {
+        slider.addEventListener('change', () => this.render());
+      }
     });
 
     const scopTypeSelect = this.shadowRoot.querySelector('.scop-type-select');
@@ -417,6 +442,7 @@ class HeatPumpSCOPCard extends HTMLElement {
     };
 
     data.forEach(point => {
+        point.trendOutlier = false;
         const appearance = getAppearanceForPoint(point.date);
         point.color = appearance.color;
         point.periodName = appearance.name;
@@ -442,8 +468,23 @@ class HeatPumpSCOPCard extends HTMLElement {
         const trendLineColor = lastPoint.color;
         
         const weightByEnergy = this.config.trend_weighting === 'energy';
-        const regressionData = periodPoints.map(p => ({ x: p.outside_temp, y: p.scop, w: weightByEnergy ? p.energy_in : 1 }));
-        const trend = polynomialRegression(regressionData, 2);
+        const toRegression = (pts) => pts.map(p => ({ x: p.outside_temp, y: p.scop, w: weightByEnergy ? p.energy_in : 1 }));
+        let trend = polynomialRegression(toRegression(periodPoints), 2);
+
+        // Outlier rejection (same percentile-of-residuals method as the heat loss card):
+        // keep the central trend_confidence% of residuals from the first fit, then refit on those.
+        // Excluded days still count towards the period SCOP.
+        const confidence = Math.max(50, Math.min(100, this.config.trend_confidence));
+        if (trend && confidence < 100) {
+            const residuals = periodPoints.map(p => p.scop - trend(p.outside_temp));
+            const sorted = [...residuals].sort((a, b) => a - b);
+            const lo = sorted[Math.floor(sorted.length * (100 - confidence) / 200)];
+            const hi = sorted[Math.ceil(sorted.length * (100 + confidence) / 200) - 1];
+            periodPoints.forEach((p, i) => { p.trendOutlier = residuals[i] < lo || residuals[i] > hi; });
+            const inliers = periodPoints.filter(p => !p.trendOutlier);
+            const refit = polynomialRegression(toRegression(inliers), 2);
+            if (refit) trend = refit;
+        }
 
         return { name: periodName, trend, color: trendLineColor };
     }).filter(t => t);
@@ -495,8 +536,11 @@ class HeatPumpSCOPCard extends HTMLElement {
       });
       const isLatest = i === data.length - 1;
 
+      const hollow = point.trendOutlier && this.config.scop_type !== 'combined' && this.config.scop_type !== 'both';
       const attributes = `
-        fill="${color}"
+        fill="${hollow ? 'none' : color}"
+        ${hollow ? `stroke="${color}" stroke-width="${baseStrokeWidth}" pointer-events="all"` : ''}
+        data-outlier="${hollow ? '1' : ''}"
         data-index="${i}"
         data-date="${dateFormatted}"
         data-outside-temp="${point.outside_temp.toFixed(1)}"
@@ -571,12 +615,14 @@ class HeatPumpSCOPCard extends HTMLElement {
         return {
             name: periodName,
             count: periodPoints.length,
+            excluded: periodPoints.filter(p => p.trendOutlier).length,
             avgScop: periodAvgScop,
             color: periodColor,
             setpoint: periodSetpoint,
         };
     }).filter(p => p);
 
+    const showTrend = this.config.scop_type !== 'combined' && this.config.scop_type !== 'both';
     const periodStatsHtml = periodStats.length > 0 ? `
         <div class="period-stats-container">
             ${periodStats.map(stat => `
@@ -590,6 +636,11 @@ class HeatPumpSCOPCard extends HTMLElement {
                             <div class="info-label">Data Points</div>
                             <div class="info-value">${stat.count}</div>
                         </div>
+                        ${showTrend ? `
+                        <div class="info-item">
+                            <div class="info-label" title="Days excluded from the trend line (still included in SCOP)">Trend excl.</div>
+                            <div class="info-value">${stat.excluded}</div>
+                        </div>` : ''}
                         <div class="info-item">
                             <div class="info-label" title="Total heat out / total electricity in">SCOP</div>
                             <div class="info-value">${stat.avgScop.toFixed(2)}</div>
@@ -767,6 +818,7 @@ class HeatPumpSCOPCard extends HTMLElement {
         const energyOut = e.target.getAttribute('data-energy-out');
         const type = e.target.getAttribute('data-type');
         const periodName = e.target.getAttribute('data-period-name');
+        const outlier = e.target.getAttribute('data-outlier') === '1';
 
         let typeLabel = '';
         if (this.config.scop_type === 'both') {
@@ -785,6 +837,7 @@ class HeatPumpSCOPCard extends HTMLElement {
           Energy In: ${energyIn} kWh<br>
           Energy Out: ${energyOut} kWh<br>
           Outside Temp: ${outsideTemp}°C<br>
+          ${outlier ? '<em>Excluded from trend (in SCOP)</em><br>' : ''}
         `;
         tooltip.classList.add('visible');
       });
@@ -858,6 +911,7 @@ class HeatPumpSCOPCardEditor extends HTMLElement {
       cop_threshold_upper: 6.0,
       energy_in_threshold: 0.1,
       trend_weighting: 'none',
+      trend_confidence: 90,
       ...config
     };
     this.render();
@@ -1050,6 +1104,20 @@ class HeatPumpSCOPCardEditor extends HTMLElement {
             <div class="helper-text">Weight each day's point in the trend fit by its electricity use</div>
           </div>
         </div>
+
+        <div class="config-row">
+          <div class="config-label">Trend Confidence</div>
+          <div class="config-input">
+            <ha-textfield
+              type="number"
+              value="${config.trend_confidence}"
+              configValue="trend_confidence"
+              min="50"
+              max="100"
+            ></ha-textfield>
+            <div class="helper-text">Fit the trend to the central N% of days by residual; outliers are drawn hollow and still count towards SCOP (50-100, 100 = no exclusion)</div>
+          </div>
+        </div>
       </div>
     `;
 
@@ -1086,7 +1154,7 @@ class HeatPumpSCOPCardEditor extends HTMLElement {
     }
 
     // Convert numeric fields
-    if (['days', 'setpoint', 'width', 'height', 'cop_threshold_lower', 'cop_threshold_upper', 'energy_in_threshold'].includes(configValue)) {
+    if (['days', 'setpoint', 'width', 'height', 'cop_threshold_lower', 'cop_threshold_upper', 'energy_in_threshold', 'trend_confidence'].includes(configValue)) {
       value = parseFloat(value);
     }
 
