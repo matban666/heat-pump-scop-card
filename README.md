@@ -33,7 +33,6 @@ The card finds the integration's config entry automatically.
 ```yaml
 type: custom:heat-pump-scop-card
 title: SCOP
-days: 365
 scop_type: ch
 setpoint: 22
 cop_threshold_lower: 1
@@ -55,7 +54,8 @@ color_periods:
 | Option | Default | Description |
 |---|---|---|
 | `title` | `Heat Pump SCOP Performance` | Card title |
-| `days` | `365` | Days of history to plot |
+| `start_date` | earliest data | First day plotted (`YYYY-MM-DD`) |
+| `end_date` | today | Last day plotted (`YYYY-MM-DD`). Leave unset so the card keeps rolling forward |
 | `scop_type` | `ch` | `ch`, `dhw`, `combined` (CH + DHW energy) or `both` (CH and DHW as separate points) |
 | `setpoint` | `21` | Indoor setpoint shown in stats when a period doesn't set its own |
 | `cop_threshold_lower` | `1` | Drop days with SCOP at or below this |
@@ -68,6 +68,8 @@ color_periods:
 | `entry_id` | auto | Heat Pump Monitor config entry to read, if you have more than one |
 
 Days are also dropped when the inside temperature isn't above the outside temperature.
+
+The card's **From** / **To** date pickers change the plotted window on the fly; they reset to the configured dates when the page reloads.
 
 ## How the numbers are calculated
 

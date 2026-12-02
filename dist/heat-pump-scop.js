@@ -7,9 +7,12 @@ class HeatPumpSCOPCard extends HTMLElement {
   }
 
   setConfig(config) {
+    this._from = this._to = null; // a new config resets any From/To picked on the card
     this.config = {
       ...config,
-      days: config.days || 365,
+      // YYYY-MM-DD, inclusive. Blank start = earliest data; blank end = today (keeps the card rolling)
+      start_date: config.start_date || '',
+      end_date: config.end_date || '',
       setpoint: config.setpoint || 21.0,
       title: config.title || 'Heat Pump SCOP Performance',
       width: config.width || 700,
@@ -47,8 +50,9 @@ class HeatPumpSCOPCard extends HTMLElement {
       const parts = scopType === 'ch' || scopType === 'dhw' ? [scopType] : ['ch', 'dhw'];
       parts.forEach((p) => types.push(`daily_${p}_energy_in`, `daily_${p}_energy_out`, `daily_${p}_scop`));
 
+      // Whole history: one row per day per series is small, and From/To then filter without refetching
       const end = new Date();
-      const start = new Date(end.getTime() - this.config.days * 86400000);
+      const start = new Date('2000-01-01T00:00:00');
       const stats = await this._hass.callWS({
         type: 'recorder/statistics_during_period',
         start_time: start.toISOString(),
@@ -111,7 +115,7 @@ class HeatPumpSCOPCard extends HTMLElement {
       });
 
       if (requestId !== this._requestId) return; // superseded by a newer fetch
-      this._data = data;
+      this._allData = data;
       this._loading = false;
       this.render();
     } catch (error) {
@@ -148,7 +152,7 @@ class HeatPumpSCOPCard extends HTMLElement {
           <div style="padding: 16px; text-align: center;">
             <div style="margin-bottom: 8px;">Loading statistics...</div>
             <div style="font-size: 12px; color: var(--secondary-text-color);">
-              Querying ${this.config.days} days of history
+              Querying Home Assistant long-term statistics
             </div>
           </div>
         </ha-card>
@@ -165,45 +169,57 @@ class HeatPumpSCOPCard extends HTMLElement {
           </div>
         </ha-card>
       `;
+      this.setupControlListeners();
       return;
     }
 
-    if (!this._data || this._data.length === 0) {
+    const { from, to } = this._window();
+    this._data = (this._allData || []).filter((d) => d.date >= from && d.date <= to);
+
+    if (this._data.length === 0) {
       this.shadowRoot.innerHTML = `
         <ha-card>
           ${this.renderControls()}
           <div style="padding: 16px;">
-            No statistics available for the last ${this.config.days} days.
+            No days with data between ${this._fmtDate(from)} and ${this._fmtDate(to)}.
           </div>
         </ha-card>
       `;
+      this.setupControlListeners();
       return;
     }
 
     this.renderChart(this._data);
   }
 
+  _today() {
+    return this._localDate(Date.now());
+  }
+
+  // Effective inclusive window: card overrides (this._from/_to) win over config; blanks fall back to data bounds / today
+  _window() {
+    const earliest = this._allData && this._allData.length ? this._allData[0].date : this._today();
+    const from = this._from || this.config.start_date || earliest;
+    const to = this._to || this.config.end_date || this._today();
+    return { from, to, earliest };
+  }
+
+  _fmtDate(iso) {
+    return new Date(`${iso}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
   renderControls() {
     return `
       <div style="padding: 12px 16px; background: var(--secondary-background-color); border-bottom: 1px solid var(--divider-color);">
         <div style="display: flex; gap: 24px; align-items: center; flex-wrap: wrap;">
-          <div style="flex: 1; min-width: 200px;">
-            <label style="display: block; font-size: 12px; color: var(--secondary-text-color); margin-bottom: 4px;">
-              Days of History: <strong>${this.config.days}</strong>
-            </label>
-            <input
-              type="range"
-              min="7"
-              max="730"
-              value="${this.config.days}"
-              class="control-slider"
-              data-field="days"
-              style="width: 100%;"
-            />
-            <div style="display: flex; justify-content: space-between; font-size: 10px; color: var(--secondary-text-color); margin-top: 2px;">
-              <span>7 days</span>
-              <span>2 years</span>
-            </div>
+          <div style="display: flex; gap: 12px; flex-wrap: wrap; flex: 1;">
+            ${['from', 'to'].map((k) => `
+            <label style="display: flex; flex-direction: column; font-size: 12px; color: var(--secondary-text-color); gap: 4px;">
+              ${k === 'from' ? 'From' : 'To'}
+              <input type="date" class="date-input" data-field="${k}"
+                     value="${this._window()[k]}" min="${this._window().earliest}" max="${this._today()}"
+                     style="padding: 6px 8px; border-radius: 4px; border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); color-scheme: light dark; font: inherit;" />
+            </label>`).join('')}
           </div>
           <div style="min-width: 150px;">
             <label style="display: block; font-size: 12px; color: var(--secondary-text-color); margin-bottom: 4px;">
@@ -222,20 +238,17 @@ class HeatPumpSCOPCard extends HTMLElement {
   }
 
   setupControlListeners() {
-    const sliders = this.shadowRoot.querySelectorAll('.control-slider');
-    sliders.forEach(slider => {
-      slider.addEventListener('input', (e) => {
-        const field = e.target.dataset.field;
-        const value = parseInt(e.target.value);
-        this.config[field] = value;
-        // Update the label
-        const label = e.target.previousElementSibling;
-        if (field === 'days') {
-          label.innerHTML = `Days of History: <strong>${value}</strong>`;
+    this.shadowRoot.querySelectorAll('.date-input').forEach((input) => {
+      input.addEventListener('change', (e) => {
+        // Clearing a field reverts to the configured/default bound
+        const v = e.target.value;
+        if (e.target.dataset.field === 'from') this._from = v || null; else this._to = v || null;
+        const { from, to } = this._window();
+        if (from > to) { // keep the window valid: move the other bound to meet the edited one
+          if (e.target.dataset.field === 'from') this._to = from; else this._from = to;
         }
+        this.render(); // data is already loaded; just re-filter
       });
-      // Refetch on release, not on every input step: fetching re-renders the controls
-      slider.addEventListener('change', () => this.fetchData());
     });
 
     const scopTypeSelect = this.shadowRoot.querySelector('.scop-type-select');
@@ -815,7 +828,6 @@ class HeatPumpSCOPCard extends HTMLElement {
 
   static getStubConfig() {
     return {
-      days: 365,
       setpoint: 21.0,
       title: 'Heat Pump SCOP Performance',
       width: 700,
@@ -828,8 +840,10 @@ class HeatPumpSCOPCard extends HTMLElement {
 
 class HeatPumpSCOPCardEditor extends HTMLElement {
   setConfig(config) {
+    // days was replaced by start_date/end_date in v1.6.0; drop it so saving from the editor cleans old configs
+    const { days, ...rest } = config;
+    config = rest;
     this._config = {
-      days: 365,
       setpoint: 21.0,
       title: 'Heat Pump SCOP Performance',
       width: 700,
@@ -944,16 +958,26 @@ class HeatPumpSCOPCardEditor extends HTMLElement {
         <div class="config-section-title">Data Analysis</div>
 
         <div class="config-row">
-          <div class="config-label">Days of History</div>
+          <div class="config-label">Start Date</div>
           <div class="config-input">
             <ha-textfield
-              type="number"
-              value="${config.days}"
-              configValue="days"
-              min="1"
-              max="3650"
+              type="date"
+              value="${config.start_date || ''}"
+              configValue="start_date"
             ></ha-textfield>
-            <div class="helper-text">How many days of historical data to query (1-3650)</div>
+            <div class="helper-text">First day plotted. Leave blank for the earliest available data.</div>
+          </div>
+        </div>
+
+        <div class="config-row">
+          <div class="config-label">End Date</div>
+          <div class="config-input">
+            <ha-textfield
+              type="date"
+              value="${config.end_date || ''}"
+              configValue="end_date"
+            ></ha-textfield>
+            <div class="helper-text">Last day plotted. Leave blank to always run to today.</div>
           </div>
         </div>
 
@@ -1083,7 +1107,7 @@ class HeatPumpSCOPCardEditor extends HTMLElement {
     }
 
     // Convert numeric fields
-    if (['days', 'setpoint', 'width', 'height', 'cop_threshold_lower', 'cop_threshold_upper', 'energy_in_threshold', 'trend_smoothing'].includes(configValue)) {
+    if (['setpoint', 'width', 'height', 'cop_threshold_lower', 'cop_threshold_upper', 'energy_in_threshold', 'trend_smoothing'].includes(configValue)) {
       value = parseFloat(value);
     }
 
@@ -1095,6 +1119,7 @@ class HeatPumpSCOPCardEditor extends HTMLElement {
       ...this._config,
       [configValue]: value,
     };
+    if (['start_date', 'end_date'].includes(configValue) && !value) delete newConfig[configValue];
 
     this.configChanged(newConfig);
   }
