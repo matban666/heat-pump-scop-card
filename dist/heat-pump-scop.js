@@ -388,8 +388,18 @@ class HeatPumpSCOPCard extends HTMLElement {
         return acc;
     }, {});
 
-    const trendLines = Object.keys(pointsByPeriod).map(periodName => {
-        const periodPoints = pointsByPeriod[periodName];
+    // One trend per period, and per CH/DHW series in 'both' mode (pooling them would fit neither)
+    const trendGroups = [];
+    Object.keys(pointsByPeriod).forEach(periodName => {
+        const pts = pointsByPeriod[periodName];
+        if (this.config.scop_type === 'both') {
+            ['ch', 'dhw'].forEach(type => trendGroups.push({ periodName, type, periodPoints: pts.filter(p => p.type === type) }));
+        } else {
+            trendGroups.push({ periodName, type: null, periodPoints: pts });
+        }
+    });
+
+    const trendLines = trendGroups.map(({ periodName, type, periodPoints }) => {
         if (periodPoints.length < 3) return null;
 
         const lastPoint = periodPoints.reduce((latest, current) => {
@@ -401,7 +411,7 @@ class HeatPumpSCOPCard extends HTMLElement {
         const regressionData = periodPoints.map(p => ({ x: p.outside_temp, y: p.scop, w: weightByEnergy ? p.energy_in : 1 }));
         const trend = loess(regressionData, this.config.trend_smoothing);
 
-        return { name: periodName, trend, color: trendLineColor };
+        return { name: periodName, type, periodPoints, trend, color: trendLineColor };
     }).filter(t => t);
 
 
@@ -485,10 +495,9 @@ class HeatPumpSCOPCard extends HTMLElement {
       }
     }).join('');
 
-    const trendLineElements = trendLines.map(({ trend, color, name }) => {
-        if (!trend || this.config.scop_type === 'combined' || this.config.scop_type === 'both') return '';
+    const trendLineElements = trendLines.map(({ trend, color, type, periodPoints }) => {
+        if (!trend) return '';
 
-        const periodPoints = pointsByPeriod[name];
         const xValues = periodPoints.map(p => p.outside_temp);
         const minX = Math.min(...xValues);
         const maxX = Math.max(...xValues);
@@ -505,18 +514,27 @@ class HeatPumpSCOPCard extends HTMLElement {
 
         return `
             <path d="${pathData}"
-                  stroke="${color}" stroke-width="2" fill="none" />
+                  stroke="${color}" stroke-width="2" fill="none"
+                  ${type === 'dhw' ? 'stroke-dasharray="6 4"' : ''} />
         `;
     }).join('');
 
     const periodStats = Object.keys(pointsByPeriod).map(periodName => {
         const periodPoints = pointsByPeriod[periodName];
         if (periodPoints.length === 0) return null;
-        // Seasonal SCOP for the period: total heat out / total electricity in
-        const totalIn = periodPoints.reduce((sum, p) => sum + p.energy_in, 0);
-        const totalOut = periodPoints.reduce((sum, p) => sum + p.energy_out, 0);
-        const periodAvgScop = totalIn > 0 ? totalOut / totalIn : 0;
-        
+        // Seasonal SCOP: total heat out / total electricity in. In 'both' mode CH and DHW are
+        // separate series, so report each rather than pooling them into a de facto combined figure.
+        const seasonalScop = (pts) => {
+            const totalIn = pts.reduce((sum, p) => sum + p.energy_in, 0);
+            const totalOut = pts.reduce((sum, p) => sum + p.energy_out, 0);
+            return totalIn > 0 ? totalOut / totalIn : 0;
+        };
+        const scops = this.config.scop_type === 'both'
+            ? ['ch', 'dhw'].map(t => ({ label: `${t.toUpperCase()} SCOP`, pts: periodPoints.filter(p => p.type === t) }))
+                .filter(s => s.pts.length > 0)
+                .map(s => ({ label: s.label, value: seasonalScop(s.pts) }))
+            : [{ label: 'SCOP', value: seasonalScop(periodPoints) }];
+
         const lastPoint = periodPoints.reduce((latest, current) => {
             return new Date(current.date) > new Date(latest.date) ? current : latest;
         });
@@ -526,8 +544,8 @@ class HeatPumpSCOPCard extends HTMLElement {
 
         return {
             name: periodName,
-            count: periodPoints.length,
-            avgScop: periodAvgScop,
+            count: new Set(periodPoints.map(p => p.date)).size,
+            scops,
             color: periodColor,
             setpoint: periodSetpoint,
         };
@@ -543,13 +561,14 @@ class HeatPumpSCOPCard extends HTMLElement {
                     </div>
                     <div class="info-grid">
                         <div class="info-item">
-                            <div class="info-label">Data Points</div>
+                            <div class="info-label">Days</div>
                             <div class="info-value">${stat.count}</div>
                         </div>
+                        ${stat.scops.map(sc => `
                         <div class="info-item">
-                            <div class="info-label" title="Total heat out / total electricity in">SCOP</div>
-                            <div class="info-value">${stat.avgScop.toFixed(2)}</div>
-                        </div>
+                            <div class="info-label" title="Total heat out / total electricity in">${sc.label}</div>
+                            <div class="info-value">${sc.value.toFixed(2)}</div>
+                        </div>`).join('')}
                         <div class="info-item">
                             <div class="info-label">Setpoint</div>
                             <div class="info-value">${stat.setpoint.toFixed(1)}<span class="info-unit">°C</span></div>
@@ -565,9 +584,11 @@ class HeatPumpSCOPCard extends HTMLElement {
       legend = `
         <g class="legend" transform="translate(${width - padding.right - 100}, ${padding.top})">
           <circle cx="5" cy="5" r="5" fill="none" stroke="var(--primary-text-color)"></circle>
-          <text x="15" y="10" font-size="${baseSvgFontSize}" class="tick-label">CH</text>
+          <line x1="15" y1="5" x2="39" y2="5" stroke="var(--primary-text-color)" stroke-width="2"></line>
+          <text x="45" y="10" font-size="${baseSvgFontSize}" class="tick-label">CH</text>
           <rect x="0" y="20" width="10" height="10" fill="none" stroke="var(--primary-text-color)"></rect>
-          <text x="15" y="30" font-size="${baseSvgFontSize}" class="tick-label">DHW</text>
+          <line x1="15" y1="25" x2="39" y2="25" stroke="var(--primary-text-color)" stroke-width="2" stroke-dasharray="6 4"></line>
+          <text x="45" y="30" font-size="${baseSvgFontSize}" class="tick-label">DHW</text>
         </g>
       `;
     }
@@ -673,7 +694,7 @@ class HeatPumpSCOPCard extends HTMLElement {
         <div class="chart-container-wrapper">
           <div class="chart-title">${title}</div>
           <div class="chart-subtitle">
-            Based on ${data.length} days of Home Assistant long-term statistics
+            Based on ${new Set(data.map(d => d.date)).size} days of Home Assistant long-term statistics
           </div>
           <div class="chart-container">
           <div class="tooltip"></div>
