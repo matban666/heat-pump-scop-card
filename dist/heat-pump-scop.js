@@ -5,6 +5,26 @@ class HeatPumpSCOPCard extends HTMLElement {
     this._data = null;
     this._loading = true;
   }
+  connectedCallback() {
+    this.style.display = 'block'; // custom elements are inline by default, which can measure as zero width
+    // Draw at the card's real pixel width (like the timeline card) so text stays a fixed size
+    // on phone and desktop, instead of stretching a fixed-size drawing to fit.
+    if (!this._resizeObserver && window.ResizeObserver) {
+      this._resizeObserver = new ResizeObserver(() => {
+        const w = Math.round(this.getBoundingClientRect().width);
+        if (!w || w === this._renderedWidth || this._loading || !this._data || !this._data.length) return;
+        cancelAnimationFrame(this._resizeFrame);
+        this._resizeFrame = requestAnimationFrame(() => this.render());
+      });
+    }
+    this._resizeObserver?.observe(this);
+  }
+
+  disconnectedCallback() {
+    this._resizeObserver?.disconnect();
+    cancelAnimationFrame(this._resizeFrame);
+  }
+
 
   setConfig(config) {
     this._from = this._to = null; // a new config resets any From/To picked on the card
@@ -262,8 +282,11 @@ class HeatPumpSCOPCard extends HTMLElement {
 
   renderChart(data) {
     const title = this.config.title;
-    const width = this.config.width;
-    const height = this.config.height;
+    const cardWidth = Math.round(this.getBoundingClientRect().width);
+    this._renderedWidth = cardWidth;
+    // Chart spans the card minus the wrapper's 16px padding each side; fall back to config before layout
+    const width = cardWidth > 0 ? cardWidth - 32 : this.config.width;
+    const height = Math.max(260, Math.round(width * this.config.height / this.config.width));
     // Top padding only needs room for the top tick label, plus a legend row in 'both' mode
     const hasLegend = this.config.scop_type === 'both';
     const padding = { top: hasLegend ? 30 : 12, right: 40, bottom: 60, left: 60 };
@@ -282,12 +305,12 @@ class HeatPumpSCOPCard extends HTMLElement {
     const maxScop = Math.ceil(Math.max(...scops) * 1.05);
 
     // Dynamic sizing for responsiveness
-    const baseChartDimension = Math.min(chartWidth, chartHeight);
-    const baseSvgFontSize = Math.max(10, Math.min(16, baseChartDimension * 0.025)); // Scale font size
-    const axisLabelFontSize = Math.max(12, Math.min(18, baseChartDimension * 0.035)); // Slightly larger for axis labels
-    const baseCircleRadius = Math.max(2, Math.min(5, baseChartDimension * 0.007)); // Scale circle radius
-    const baseStrokeWidth = Math.max(1, Math.min(2, baseChartDimension * 0.002)); // Scale stroke width
-    const gridLineStrokeWidth = Math.max(0.5, Math.min(1, baseChartDimension * 0.001)); // Thinner grid lines
+    // Fixed pixel sizes: the SVG is drawn at real size, so these are what you see on any screen
+    const baseSvgFontSize = 12;
+    const axisLabelFontSize = 13;
+    const baseCircleRadius = 4;
+    const baseStrokeWidth = 1.5;
+    const gridLineStrokeWidth = 0.75;
 
     // --- New Color Logic ---
     const dates = data.map(d => new Date(d.date).getTime());
@@ -430,8 +453,8 @@ class HeatPumpSCOPCard extends HTMLElement {
     const scaleY = (value) => height - padding.bottom - ((value - minScop) / (maxScop - minScop)) * chartHeight;
 
     // Generate axis ticks
-    const xTicks = this.generateTicks(minTemp, maxTemp, 8);
-    const yTicks = this.generateTicks(minScop, maxScop, 8);
+    const xTicks = this.generateTicks(minTemp, maxTemp, Math.max(4, Math.min(8, Math.floor(chartWidth / 70) + 1)));
+    const yTicks = this.generateTicks(minScop, maxScop, Math.max(4, Math.min(8, Math.floor(chartHeight / 40) + 1)));
 
     // Generate grid lines
     const gridLines = xTicks.map(tick => `
@@ -617,7 +640,7 @@ class HeatPumpSCOPCard extends HTMLElement {
         .chart-container-wrapper { padding: 16px; }
         .chart-title {
           text-align: center;
-          font-size: 1.2em; /* Relative to ha-card font-size */
+          font-size: 18px;
           font-weight: bold;
           margin-bottom: 8px;
           color: var(--primary-text-color);
@@ -629,7 +652,7 @@ class HeatPumpSCOPCard extends HTMLElement {
           margin-bottom: 4px;
         }
         .chart-container { position: relative; width: 100%; }
-        svg { display: block; width: 100%; height: auto; max-width: 100%; }
+        svg { display: block; max-width: 100%; }
         .data-point {
           --data-point-r: ${baseCircleRadius}px;
           --data-point-stroke-width: ${baseStrokeWidth}px;
@@ -715,7 +738,7 @@ class HeatPumpSCOPCard extends HTMLElement {
           </div>
           <div class="chart-container">
           <div class="tooltip"></div>
-          <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet">
+          <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" >
             ${gridLines}
             <line x1="${padding.left}" y1="${padding.top}"
                   x2="${padding.left}" y2="${height - padding.bottom}"
