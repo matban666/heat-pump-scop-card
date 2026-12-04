@@ -43,6 +43,8 @@ class HeatPumpSCOPCard extends HTMLElement {
       energy_in_threshold: config.energy_in_threshold ?? 0.1,
       trend_weighting: config.trend_weighting || 'none',
       trend_smoothing: Math.max(0.1, Math.min(1, config.trend_smoothing ?? 0.4)),
+      // View only: days warmer than this aren't plotted, but still count in the trend and SCOP
+      max_outside_temp: Number.isFinite(parseFloat(config.max_outside_temp)) ? parseFloat(config.max_outside_temp) : null,
       color_periods: config.color_periods || null,
     };
   }
@@ -294,12 +296,23 @@ class HeatPumpSCOPCard extends HTMLElement {
     const chartWidth = width - padding.left - padding.right;
     const chartHeight = height - padding.top - padding.bottom;
 
-    // Calculate data ranges
-    const outsideTemps = data.map(d => d.outside_temp);
-    const scops = data.map(d => d.scop);
+    // max_outside_temp only crops the view: hidden days still feed the trend and the SCOP tiles,
+    // so the trend near the cut-off isn't distorted and SCOP stays a whole-period figure.
+    const maxOut = this.config.max_outside_temp;
+    let visible = maxOut === null ? data : data.filter(d => d.outside_temp <= maxOut);
+    if (visible.length === 0) visible = data; // cap below every day: ignore it rather than draw nothing
+    const hiddenDays = new Set(data.map(d => d.date)).size - new Set(visible.map(d => d.date)).size;
+
+    // Calculate data ranges from what is shown
+    const outsideTemps = visible.map(d => d.outside_temp);
+    const scops = visible.map(d => d.scop);
 
     const minTemp = Math.floor(Math.min(...outsideTemps));
-    const maxTemp = Math.ceil(Math.max(...outsideTemps));
+    const dataMaxTemp = Math.ceil(Math.max(...data.map(d => d.outside_temp)));
+    // With a cap, the axis ends at it (or at the warmest day if that's cooler)
+    const maxTemp = maxOut !== null && visible !== data && maxOut > minTemp
+      ? Math.min(dataMaxTemp, maxOut)
+      : Math.ceil(Math.max(...outsideTemps));
 
     const minScop = Math.floor(Math.min(...scops) * 0.95);
     const maxScop = Math.ceil(Math.max(...scops) * 1.05);
@@ -486,6 +499,7 @@ class HeatPumpSCOPCard extends HTMLElement {
 
     // Generate data points
     const points = data.map((point, i) => {
+      if (point.outside_temp > maxTemp) return '';
       const cx = scaleX(point.outside_temp);
       const cy = scaleY(point.scop);
       const { color, name } = getAppearanceForPoint(point.date);
@@ -535,7 +549,8 @@ class HeatPumpSCOPCard extends HTMLElement {
 
         const xValues = periodPoints.map(p => p.outside_temp);
         const minX = Math.min(...xValues);
-        const maxX = Math.max(...xValues);
+        const maxX = Math.min(Math.max(...xValues), maxTemp);
+        if (maxX <= minX) return '';
 
         const linePoints = [];
         const segments = 60;
@@ -736,7 +751,8 @@ class HeatPumpSCOPCard extends HTMLElement {
         <div class="chart-container-wrapper">
           <div class="chart-title">${title}</div>
           <div class="chart-subtitle">
-            Based on ${new Set(data.map(d => d.date)).size} days of Home Assistant long-term statistics
+            Based on ${new Set(data.map(d => d.date)).size} days of Home Assistant long-term statistics${hiddenDays > 0 && visible !== data
+              ? `<br>${hiddenDays} day${hiddenDays === 1 ? '' : 's'} above ${maxOut}°C not plotted (still in the trend and SCOP)` : ''}
           </div>
           <div class="chart-container">
           <div class="tooltip"></div>
@@ -1059,6 +1075,19 @@ class HeatPumpSCOPCardEditor extends HTMLElement {
         </div>
 
         <div class="config-row">
+          <div class="config-label">Max Outside Temp</div>
+          <div class="config-input">
+            <ha-textfield
+              type="number"
+              value="${config.max_outside_temp ?? ''}"
+              configValue="max_outside_temp"
+              step="0.5"
+            ></ha-textfield>
+            <div class="helper-text">Crop the chart at this outside temperature (°C). Warmer days are hidden but still count in the trend line and SCOP. Leave blank to show all.</div>
+          </div>
+        </div>
+
+        <div class="config-row">
           <div class="config-label">SCOP Type</div>
           <div class="config-input">
             <select class="scop-type-config" style="width: 100%; padding: 8px; border-radius: 4px; border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color);">
@@ -1132,7 +1161,7 @@ class HeatPumpSCOPCardEditor extends HTMLElement {
     }
 
     // Convert numeric fields
-    if (['setpoint', 'width', 'height', 'cop_threshold_lower', 'cop_threshold_upper', 'energy_in_threshold', 'trend_smoothing'].includes(configValue)) {
+    if (['setpoint', 'width', 'height', 'cop_threshold_lower', 'cop_threshold_upper', 'energy_in_threshold', 'trend_smoothing', 'max_outside_temp'].includes(configValue)) {
       value = parseFloat(value);
     }
 
@@ -1145,6 +1174,7 @@ class HeatPumpSCOPCardEditor extends HTMLElement {
       [configValue]: value,
     };
     if (['start_date', 'end_date'].includes(configValue) && !value) delete newConfig[configValue];
+    if (configValue === 'max_outside_temp' && !Number.isFinite(value)) delete newConfig[configValue];
 
     this.configChanged(newConfig);
   }

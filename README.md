@@ -82,6 +82,7 @@ color_periods:
 | `energy_in_threshold` | `0.1` | Drop days with energy in (kWh) at or below this |
 | `trend_weighting` | `none` | `none`: each day counts equally in the trend fit. `energy`: weight each day by its energy in, so high-use days shape the curve more |
 | `trend_smoothing` | `0.4` | LOESS span: fraction of the period's days used for each local fit (0.1–1). Higher is smoother |
+| `max_outside_temp` | none | Crop the chart at this outside temperature (°C). Warmer days aren't plotted but still count in the trend line and the SCOP tiles, so the trend near the edge isn't distorted. The subtitle says how many days are hidden |
 | `width` / `height` | `700` / `400` | Chart aspect ratio. The chart fills the card's width and keeps this ratio (minimum height 260px); text stays a fixed size |
 | `color_periods` | none | Periods with their own colour gradient and trend line. Each has `name`, `endDate` (`YYYY-MM-DD` or `now`), optional `setpoint`, `startColor`, `endColor` |
 | `entry_id` | auto | Heat Pump Monitor config entry to read, if you have more than one |
